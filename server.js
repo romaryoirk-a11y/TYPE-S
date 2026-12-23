@@ -239,7 +239,6 @@ const now = () => Date.now();
 const uid = (p) => (p || 'x') + '_' + now().toString(36) + crypto.randomBytes(4).toString('hex');
 const newToken = () => crypto.randomBytes(24).toString('hex');
 
-// Загрузка файлов: сохраняем в MongoDB и отдаём по /f/<fileId>
 app.post('/upload', (req, res, next) => {
   if (!evLimit('up:' + (req.ip || 'x'), 30, 60 * 1000)) return res.status(429).json({ error: 'too many uploads' });
   next();
@@ -620,7 +619,7 @@ io.on('connection', (socket) => {
       id: uid('m'), from: userId, fromName: u.name, to,
       text: String(data.text || '').slice(0, 4000), file,
       replyTo: String(data.replyTo || '') || null,
-      timestamp: ts, time: fmtTime(ts),
+      timestamp: ts,
       deliveredTo: [userId], readBy: [userId], reactions: {},
       edited: false, deleted: false, pinned: false
     };
