@@ -24,19 +24,16 @@ const rateLimit = require('express-rate-limit');
 const { Server } = require('socket.io');
 const { MongoClient } = require('mongodb');
 
+// ИСПРАВЛЕНИЕ 1: Инициализация multer для хранения файлов в памяти (требуется для base64)
+const upload = multer({ storage: multer.memoryStorage() });
+
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = path.join(__dirname, 'data');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 // ---------- Безопасность: секреты и сессии ----------
-// SESSION_SECRET используется для HMAC-подписи сессионных токенов.
-// Если переменная окружения не задана — генерируем временный секрет (токены
-// станут недействительны после перезапуска процесса, но сервер не упадёт).
 let SESSION_SECRET = process.env.SESSION_SECRET || '';
-// Защита от «пустого» значения: если переменная задана, но пуста/пробелы (частая
-// ситуация на Render), считаем её не заданной и генерируем временный секрет.
-// Иначе HMAC по пустому ключу искажал бы хеши токенов и приводил к мусору в БД.
 if (!SESSION_SECRET.trim()) {
   SESSION_SECRET = crypto.randomBytes(32).toString('hex');
   console.warn('[warn] SESSION_SECRET не задан — сгенерирован временный. ' +
@@ -51,7 +48,6 @@ const VAPID_PUBLIC = process.env.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY || '';
 
 // In-memory rate limiter для Socket.IO-событий и авторизации по IP
-// (HTTP-эндпоинты защищаются express-rate-limit — см. ниже).
 const evBuckets = new Map(); // key -> { count, resetAt }
 function evLimit(key, limit, windowMs) {
   const t = Date.now();
@@ -82,13 +78,19 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
   .split(',').map(s => s.trim()).filter(Boolean);
 
 // ---------- MongoDB ----------
-// MONGODB_URI — внешняя база (MongoDB Atlas / локальный mongod).
-// Если не задана — автоматически поднимается встроенная in-memory MongoDB
-// (mongodb-memory-server), чтобы проект работал «из коробки» без установки Mongo.
-// ВАЖНО: in-memory база подходит только для разработки — данные исчезают при рестарте!
 const MONGODB_URI = process.env.MONGODB_URI || '';
 let client = null;
 let col = {}; // users, usernames, messages, rooms, invites, subs, hiddenChats, encKeys, sessions, files, stories
+
+async function ensureSessionIndexes() {
+  // ИСПРАВЛЕНИЕ 4: Добавлена отсутствующая функция создания индексов сессий
+  try {
+    await col.sessions.createIndex({ tokenHash: 1 }, { unique: true });
+    await col.sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+  } catch (e) {
+    console.warn('[mongo] ensureSessionIndexes warning:', e.message);
+  }
+}
 
 async function startMongo() {
   let uri = MONGODB_URI;
@@ -119,13 +121,9 @@ async function startMongo() {
     files: dbo.collection('files'),
     stories: dbo.collection('stories')
   };
-  // Санация коллекций от мусора прошлых версий приложения (до создания индексов):
-  // иначе уникальные/схлопнутые индексы не создаются из-за E11000 и деплой падает.
   await sanitizeLegacyData();
 
   await Promise.all([
-    // Санация старых сессий: токены в открытом виде больше не храним,
-    // а документы без tokenHash ломали уникальный индекс при миграции схемы.
     col.sessions.deleteMany({ tokenHash: { $exists: false } }),
     col.sessions.createIndex({ tokenHash: 1 }, { unique: true }),
     col.sessions.createIndex({ expiresAt: 1 }),
@@ -141,24 +139,17 @@ async function startMongo() {
     col.hiddenChats.createIndex({ userId: 1 }, { unique: true }),
     col.encKeys.createIndex({ chatId: 1 }, { unique: true })
   ]);
-  // Индексы сессий — отдельно и терпимо к «уже существует» (см. ensureSessionIndexes)
   await ensureSessionIndexes();
   console.log('[mongo] база готова:', dbo.databaseName);
 }
 
-// Удаляет документы с отсутствующими/пустыми ключевыми полями и дубликаты по
-// уникальным полям (оставляя самый свежий). Также удаляет устаревшие индексы,
-// мешающие созданию новых (например, старый TTL-индекс sessions с другим именем).
 async function sanitizeLegacyData() {
   const bad = { $exists: false };
   const emptyStr = { $in: ['', null] };
   try {
-    // Сессии: токены без хеша / без пользователя / без срока жизни — мусор
-    // (в т.ч. исторические записи с tokenHash: null, из-за которых падал build индекса).
     await col.sessions.deleteMany({
       $or: [{ tokenHash: bad }, { tokenHash: emptyStr }, { userId: bad }, { userId: emptyStr }, { expiresAt: bad }]
     });
-    // Дубликаты tokenHash (могли появиться от старых версий кода) — оставляем самый свежий.
     const sessDups = await col.sessions.aggregate([
       { $group: { _id: '$tokenHash', ids: { $push: '$_id' }, n: { $sum: 1 } } },
       { $match: { n: { $gt: 1 } } }
@@ -170,20 +161,12 @@ async function sanitizeLegacyData() {
     if (sessDups.length) console.warn(`[mongo] sanitize: удалены дубликаты sessions по tokenHash: ${sessDups.length}`);
     await dropStaleIndexes(col.sessions, 'token_1', 'expiresAt_1_ttl');
 
-    // Юзернеймы: пустые строки ломают уникальный индекс
     await col.usernames.deleteMany({ username: { $in: ['', null] } });
-
-    // Сообщения: без id или без автора
     await col.messages.deleteMany({ $or: [{ id: bad }, { id: emptyStr }, { from: bad }] });
-
-    // Комнаты и приглашения: без идентификаторов
     await col.rooms.deleteMany({ $or: [{ id: bad }, { id: emptyStr }] });
     await col.invites.deleteMany({ $or: [{ code: bad }, { code: emptyStr }] });
-
-    // Файлы: без id
     await col.files.deleteMany({ $or: [{ fileId: bad }, { fileId: emptyStr }] });
 
-    // Удаление дубликатов по уникальным полям (оставляем последний по _id)
     for (const [name, key] of [['usernames', 'username'], ['rooms', 'id'], ['invites', 'code'], ['files', 'fileId']]) {
       const c = col[name];
       const dups = await c.aggregate([
@@ -214,7 +197,7 @@ async function dropStaleIndexes(c, ...names) {
 }
 
 // ---------- Sessions / presence ----------
-const online = new Map();     // userId -> Set<socketId>  (в реальном времени, не хранится в БД)
+const online = new Map();     // userId -> Set<socketId>
 
 function hashToken(token) {
   return crypto.createHmac('sha256', SESSION_SECRET || 'pulse-dev-only-secret').update(String(token)).digest('hex');
@@ -238,7 +221,6 @@ async function sessionSet(token, userId) {
     $currentDate: { lastSeen: true }
   }, { upsert: true });
 }
-// Периодическая чистка протухших сессий
 setInterval(() => {
   if (!col.sessions) return;
   col.sessions.deleteMany({ expiresAt: { $lt: Date.now() } })
@@ -246,7 +228,6 @@ setInterval(() => {
 }, 10 * 60 * 1000).unref();
 
 // ---------- Rate limiting ----------
-// HTTP: защита от брутфорса / DoS на публичные эндпоинты
 const globalLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 300,
@@ -256,16 +237,15 @@ const globalLimiter = rateLimit({
 });
 const uploadLimiter = rateLimit({ windowMs: 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, message: { error: 'too many uploads' } });
 
-// Socket.IO: лимиты по событиям на пользователя (in-memory, достаточно для одного инстанса)
 function makeLimiter(points, durationSec) {
   return async (key) => evLimit('ev:' + key, points, durationSec * 1000);
 }
-const rlMessage = makeLimiter(25, 10);   // 25 сообщений / 10 сек
-const rlAuth = makeLimiter(8, 60);       // 8 попыток входа / мин
-const rlTyping = makeLimiter(15, 5);     // индикатор набора — часто, но не бесконечно
-const rlSearch = makeLimiter(10, 10);    // поиск пользователей / сообщений
-const rlRoomOps = makeLimiter(20, 30);   // операции с комнатами/контактами/настройками
-const rlEncOps = makeLimiter(20, 30);    // E2E-ключи
+const rlMessage = makeLimiter(25, 10);
+const rlAuth = makeLimiter(8, 60);
+const rlTyping = makeLimiter(15, 5);
+const rlSearch = makeLimiter(10, 10);
+const rlRoomOps = makeLimiter(20, 30);
+const rlEncOps = makeLimiter(20, 30);
 
 // ---------- Express ----------
 const app = express();
@@ -303,7 +283,6 @@ app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders(res) { res.setHeader('Cache-Control', 'no-cache'); }
 }));
 
-// Базовые защитные заголовки (без внешних зависимостей вроде helmet)
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -311,6 +290,16 @@ app.use((_req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
+
+// ИСПРАВЛЕНИЕ 3: Добавлен отсутствующий middleware для проверки HTTP-авторизации
+async function authHttp(req, res, next) {
+  const token = req.headers.authorization?.replace('Bearer ', '') || req.query.token;
+  if (!token) return res.status(401).json({ error: 'unauthorized' });
+  const userId = await sessionGet(token);
+  if (!userId) return res.status(401).json({ error: 'unauthorized' });
+  req.userId = userId;
+  next();
+}
 
 const ALLOWED_MIME = /^(image\/(png|jpe?g|gif|webp|svg\+xml)|video\/(mp4|webm|quicktime)|audio\/(mpeg|ogg|wav|mp4|webm|aac|m4a)|application\/(pdf|zip|x-zip-compressed|json)|text\/plain)$/;
 app.post('/upload', (req, res, next) => {
@@ -334,8 +323,6 @@ app.post('/upload', (req, res, next) => {
 
 app.get('/health', (_req, res) => res.json({ ok: true, time: Date.now(), db: 'mongodb' }));
 
-// Пока MongoDB не подключена (например, идёт переподключение в фоне),
-// все обращения к БД должны возвращать 503, а не падать с TypeError.
 app.use((req, res, next) => {
   if (!col.users) {
     return res.status(503).json({ error: 'Сервис временно недоступен: подключение к базе данных' });
@@ -419,7 +406,6 @@ function pubUser(u) {
   };
 }
 
-// ---------- Истории (Stories, как в Telegram): живут 24 часа ----------
 const STORY_TTL = 24 * 3600 * 1000;
 async function storiesPayload(viewerId) {
   const list = await col.stories.find({ expiresAt: { $gt: now() } }).sort({ createdAt: 1 }).toArray();
@@ -429,7 +415,6 @@ async function storiesPayload(viewerId) {
   });
 }
 
-// Ключи документов (для быстрых map-lookup'ов поверх Mongo)
 const docKey = (d) => d._id || d.userId || d.id || d.roomId || d.chatId || d.code;
 const indexById = (docs) => { const m = {}; docs.forEach(d => { m[docKey(d)] = d; }); return m; };
 
@@ -456,7 +441,6 @@ async function getSub(userId) {
   return s ? s.subscription : null;
 }
 
-// Установка/обновление комнаты с корректной сериализацией ролей (Mongo не принимает "$" и "." в ключах)
 async function putRoom(room) {
   const rolesArr = Object.entries(room.roles || {}).map(([userId, role]) => ({ userId, role }));
   const doc = {
@@ -482,7 +466,6 @@ function canSeeMessage(m, userId, roomsById) {
   return m.from === userId || m.to === userId;
 }
 
-// История чата для пользователя: эффективный запрос к Mongo вместо полной выборки коллекции
 async function msgsFor(userId) {
   const [myRooms, hidden] = await Promise.all([
     col.rooms.find({ members: userId }, { projection: { id: 1 } }).toArray(),
@@ -490,9 +473,9 @@ async function msgsFor(userId) {
   ]);
   const roomIds = myRooms.map(r => r.id);
   const orClauses = [
-    { from: userId },                          // всё, что я отправил (личные/сохранённые/комнаты)
-    { to: userId },                            // личные входящие
-    { to: 'public' }                           // общий чат
+    { from: userId },
+    { to: userId },
+    { to: 'public' }
   ];
   if (roomIds.length) orClauses.push({ to: { $in: roomIds } });
   const messages = await col.messages
@@ -505,7 +488,6 @@ async function msgsFor(userId) {
 }
 
 function isBlockedAny(a, b, usersById) {
-  // взаимная блокировка: если хоть один заблокировал другого — контакт невозможен
   const ua = usersById[a], ub = usersById[b];
   if (!ua || !ub) return false;
   const ba = Array.isArray(ua.blocked) ? ua.blocked : [];
@@ -514,8 +496,6 @@ function isBlockedAny(a, b, usersById) {
 }
 
 async function usersForViewer(userId) {
-  // эффективная сборка списка контактов: агрегация по личным чатам + участники моих комнат
-  // (раньше — две полные выборки коллекций messages и users на каждого зрителя)
   const [me, dmPeers, myRooms] = await Promise.all([
     getUser(userId),
     col.messages.aggregate([
@@ -539,7 +519,6 @@ async function usersForViewer(userId) {
   if (!candIds.length) return [];
   const users = await getUsersByIds(candIds);
   const usersById = indexById(users);
-  // блокировка в любую сторону скрывает пользователя из списка контактов
   const out = [];
   candIds.forEach(id => {
     if (!usersById[id]) return;
@@ -576,7 +555,6 @@ async function broadcastRoomsToAll() {
   io.sockets.sockets.forEach(s => { if (s.data.userId) s.emit('rooms', list); });
 }
 async function broadcastUsersToAll() {
-  // по одному запросу users на каждого онлайн-пользователя (раньше — O(N×M) полных выборок)
   const userIds = [...new Set([...io.sockets.sockets].filter(s => s.data.userId).map(s => s.data.userId))];
   for (const oneUserId of userIds) {
     try {
@@ -596,7 +574,6 @@ function inRoom(userId, room) {
   return !!(room && room.members && room.members.indexOf(userId) >= 0);
 }
 
-// Рассылка сообщения только тем, кто должен его видеть (без перебора всех пользователей)
 async function deliverMessage(msg, senderName) {
   const targets = new Set();
   if (msg.to === 'public') {
@@ -611,7 +588,6 @@ async function deliverMessage(msg, senderName) {
     targets.add(msg.to);
     targets.add(msg.from);
   }
-  // фильтруем по блокировкам для личных чатов
   let usersById = null;
   if (msg.to !== 'public' && msg.to !== 'saved' && String(msg.to).indexOf('r_') !== 0) {
     const users = await getUsersByIds([...targets]);
@@ -634,7 +610,6 @@ async function deliverMessage(msg, senderName) {
   }
 }
 
-// Обновление сообщения + рассылка только участникам соответствующего чата
 async function updateAndBroadcast(msgId, updateObj, extraCheck) {
   const m = await getMessage(msgId);
   if (!m) return null;
@@ -686,7 +661,6 @@ io.on('connection', (socket) => {
     socket.emit('stories', await storiesPayload(userId));
   }
 
-  // auth-обёртка: асинхронная, с перехватом ошибок (исключает unhandled rejections)
   const auth = (fn) => async (data, cb) => {
     if (!socket.data.userId) return;
     try { await fn(data || {}, cb); }
@@ -695,7 +669,7 @@ io.on('connection', (socket) => {
       try { socket.emit('error-msg', { text: 'Внутренняя ошибка сервера' }); } catch (_) {}
     }
   };
-  // rate-limit обёртка для авторизованных событий (лимитчик на пользователя)
+  
   const limited = (rl, fn) => auth(async (data, cb) => {
     const ok = await rl(socket.data.userId);
     if (!ok) {
@@ -705,9 +679,6 @@ io.on('connection', (socket) => {
     return fn(data, cb);
   });
 
-  // защита от брутфорса авторизации (по IP сокета). ВАЖНО: register/login/auto-login
-  // исполняются ДО установки socket.data.userId — их нельзя пропускать через auth/limited,
-  // иначе сервер молча отбрасывает все попытки входа (регрессия «экран не реагирует»).
   const ipKey = socket.handshake.address || 'x';
   const preAuthLimited = (fn) => async (data, cb) => {
     if (!evLimit('auth:' + ipKey, 8, 60 * 1000)) {
@@ -741,7 +712,6 @@ io.on('connection', (socket) => {
     try {
       await col.usernames.insertOne({ username, userId });
     } catch (e) {
-      // гонка при регистрации одинаковых username — откатываем пользователя
       await col.users.deleteOne({ userId });
       return socket.emit('auth-error', { text: 'Username уже занят' });
     }
@@ -767,7 +737,6 @@ io.on('connection', (socket) => {
     const { token } = data;
     const owner = await sessionGet(token);
     if (!token || !owner) return socket.emit('auth-error', { text: 'Сессия истекла' });
-    // userId берём ТОЛЬКО из серверной сессии, клиенту он не нужен
     attachUser(owner, token, false);
   }));
 
@@ -796,7 +765,6 @@ io.on('connection', (socket) => {
       if (!inRoom(userId, room)) return;
       if (!canWriteRoom(userId, room)) return socket.emit('error-msg', { text: 'Только админы могут писать' });
     } else if (to !== 'public' && to !== 'saved') {
-      // личный чат: проверка блокировки (в любую сторону)
       const target = await getUser(to);
       if (!target) return;
       const usersById = indexById(await getUsersByIds([userId, to]));
@@ -805,14 +773,13 @@ io.on('connection', (socket) => {
         return socket.emit('error-msg', { text: byMe ? 'Пользователь заблокирован. Разблокируйте его.' : 'Вы заблокированы этим пользователем' });
       }
     }
-    // id и timestamp всегда генерирует сервер — клиенту нельзя доверять
     const ts = now();
     const msg = {
       id: uid('m'),
       from: userId, fromName: u.name,
       to,
       text: String(data.text || '').slice(0, 4000),
-      file,
+      file: data.file || null, // ИСПРАВЛЕНИЕ 2: было просто `file,` что вызывало ReferenceError
       replyTo: String(data.replyTo || '') || null,
       timestamp: ts,
       time: fmtTime(ts),
@@ -834,7 +801,6 @@ io.on('connection', (socket) => {
     const updated = await col.messages.find({ id: { $in: ids }, deliveredTo: userId }).toArray();
     const byId = {};
     updated.forEach(m => { byId[m.id] = m; });
-    // уведомляем только авторов (по одному событию на сообщение)
     const seen = new Set();
     updated.forEach(m => {
       if (m.from === userId || seen.has(m.id)) return;
@@ -883,7 +849,6 @@ io.on('connection', (socket) => {
     const userId = socket.data.userId;
     const m = await getMessage(data.messageId);
     if (!m || m.deleted) return;
-    // реагировать могут только видящие сообщение участники
     if (String(m.to).indexOf('r_') === 0) {
       const r = await getRoom(m.to);
       if (!inRoom(userId, r)) return;
@@ -1077,15 +1042,15 @@ io.on('connection', (socket) => {
     if (!q) return socket.emit('search-result', { results: [] });
     const meU = await getUser(userId);
     const myBlocked = (meU && Array.isArray(meU.blocked)) ? meU.blocked : [];
-    const rx = new RegExp('^' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const rx = new RegExp('^' + q.replace(/[.*+?^${}()|[\]]/g, '$&'));
     const users = await col.users.find({
       userId: { $ne: userId },
-      $or: [{ username: rx }, { name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } }]
+      $or: [{ username: rx }, { name: { $regex: q.replace(/[.*+?^${}()|[\]]/g, '$&'), $options: 'i' } }]
     }).limit(30).toArray();
     const out = [];
     for (const u of users) {
-      if (myBlocked.indexOf(u.userId) >= 0) continue;                       // я заблокировал — не ищу
-      if (Array.isArray(u.blocked) && u.blocked.indexOf(userId) >= 0) continue; // он заблокировал меня — невидим
+      if (myBlocked.indexOf(u.userId) >= 0) continue;
+      if (Array.isArray(u.blocked) && u.blocked.indexOf(userId) >= 0) continue;
       out.push(pubUser(u));
     }
     socket.emit('search-result', { results: out });
@@ -1102,7 +1067,7 @@ io.on('connection', (socket) => {
     const roomIds = myRooms.map(r => r.id);
     const orClauses = [{ from: userId }, { to: userId }, { to: 'public' }];
     if (roomIds.length) orClauses.push({ to: { $in: roomIds } });
-    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escaped = q.replace(/[.*+?^${}()|[\]]/g, '$&');
     const messages = await col.messages
       .find({ deleted: { $ne: true }, text: { $regex: escaped, $options: 'i' }, $or: orClauses })
       .sort({ timestamp: -1 })
@@ -1153,7 +1118,6 @@ io.on('connection', (socket) => {
     socket.emit('mutes-updated', { mutedChats: u.mutedChats || [] });
   }));
 
-  // ---------- Блокировка пользователя ----------
   socket.on('block-user', limited(rlRoomOps, async (data) => {
     const userId = socket.data.userId;
     const target = String(data.targetUserId || '');
@@ -1181,7 +1145,6 @@ io.on('connection', (socket) => {
     socket.emit('toast-msg', { text: 'Пользователь разблокирован' });
   }));
 
-  // ---------- Удаление чата (только у себя) ----------
   socket.on('delete-chat', limited(rlRoomOps, async (data) => {
     const userId = socket.data.userId;
     const chatId = String(data.chatId || '').slice(0, 64);
@@ -1195,7 +1158,6 @@ io.on('connection', (socket) => {
     const ids = Object.assign({}, hidden);
     messages.forEach(m => { ids[m.id] = true; });
     await col.hiddenChats.updateOne({ userId }, { $set: { userId, ids } }, { upsert: true });
-    // если это комната — выйти из неё (чат исчезнет из списка полностью)
     if (chatId.indexOf('r_') === 0) {
       const r = await getRoom(chatId);
       if (r) {
@@ -1221,7 +1183,6 @@ io.on('connection', (socket) => {
   socket.on('update-settings', limited(rlRoomOps, async (data) => {
     const userId = socket.data.userId;
     if (data.settings && typeof data.settings === 'object') {
-      // white-list настроек — нельзя записать произвольные поля документа
       const src = data.settings;
       const clean = {};
       if (src.theme === 'light' || src.theme === 'dark' || src.theme === 'pixel') clean.theme = src.theme;
@@ -1247,15 +1208,12 @@ io.on('connection', (socket) => {
     }
     if (typeof data.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.color)) set.color = data.color;
     if (typeof data.initials === 'string') set.initials = data.initials.toUpperCase().slice(0, 2);
-    // avatar: fileId загруженного файла (валидация владельца) или null для удаления
     if (data.avatar === null) set.avatar = null;
     else if (typeof data.avatar === 'string' && /^fl_/.test(data.avatar)) {
       const f = await col.files.findOne({ fileId: data.avatar.slice(0, 64) });
       if (f && f.ownerId === userId && /^image\//.test(f.type)) set.avatar = '/f/' + f.fileId;
     }
-    // биография (O себе) — можно очистить
     if (data.bio !== undefined) set.bio = String(data.bio || '').trim().slice(0, 140);
-    // смена @username (пустая строка не допускается — как в Telegram)
     if (typeof data.username === 'string' && data.username.trim()) {
       const nu = data.username.trim().toLowerCase().replace(/^@/, '');
       if (!/^[a-z][a-z0-9_]{2,19}$/.test(nu)) {
@@ -1284,7 +1242,6 @@ io.on('connection', (socket) => {
     if (np.length < 4) return socket.emit('toast-msg', { text: 'Минимум 4 символа' });
     const hash = await bcrypt.hash(np, 10);
     await col.users.updateOne({ userId }, { $set: { password: hash } });
-    // сброс старых сессий этого пользователя (кроме текущей) и ключей E2E
     const currentHash = hashToken(socket.data.token || '');
     await col.sessions.deleteMany({ userId, tokenHash: { $ne: currentHash } });
     await col.encKeys.deleteMany({ by: userId });
@@ -1292,7 +1249,6 @@ io.on('connection', (socket) => {
     socket.emit('toast-msg', { text: 'Пароль изменён. Ключи шифрования пересозданы.' });
   }));
 
-  // ---------- Истории (Stories) ----------
   socket.on('stories-get', limited(rlRoomOps, async (data, cb) => {
     const userId = socket.data.userId;
     if (!userId) return;
@@ -1348,7 +1304,6 @@ io.on('connection', (socket) => {
     if (r.deletedCount) io.emit('story-deleted', { storyId: sid });
   }));
 
-  // ---------- E2E: хранение публичных чат-ключей (зашифрованных мастер-паролем клиента) ----------
   socket.on('enc-keys-get', limited(rlEncOps, async (data, cb) => {
     const chatId = String((data && data.chatId) || '').slice(0, 64);
     if (!chatId) { if (typeof cb === 'function') cb(null); return; }
@@ -1360,23 +1315,18 @@ io.on('connection', (socket) => {
     const chatId = String((data && data.chatId) || '').slice(0, 64);
     const rec = data && data.record;
     if (!chatId || !rec || typeof rec !== 'object') return;
-    // Разрешаем запись ключа только участникам конкретного чата.
-    // Личный чат 'u_xxx': право имеет только сам владелец этого id (или вторая сторона диалога).
     const userId = socket.data.userId;
-    // ИСПРАВЛЕНИЕ IDOR: право записи ключа — только у автора ключа (первого установившего).
-    // Любой другой участник НЕ может перезаписать существующий ключ (иначе возможен подменный MITM).
     let allowed = false;
     if (chatId.indexOf('r_') === 0) {
       allowed = inRoom(userId, await getRoom(chatId));
     } else if (chatId === 'public' || chatId === 'saved') {
       allowed = true;
     } else if (chatId.indexOf('u_') === 0) {
-      allowed = (userId === chatId); // приватный ключ личного чата пишет только его «хозяин»
+      allowed = (userId === chatId);
     }
     if (!allowed) return;
     const exists = await getEncKey(chatId);
     if (exists) {
-      // повторная запись разрешена только владельцу ключа (например, после смены мастер-пароля)
       if (exists.by !== userId) return;
     }
     const doc = {
@@ -1390,19 +1340,14 @@ io.on('connection', (socket) => {
   }));
 });
 
-// Очистка протухших сессий (TTL-индекс делает это сам; страховка на случай простоя процесса)
 setInterval(() => {
   col.sessions && col.sessions.deleteMany({ expiresAt: { $lt: new Date() } }).catch(() => {});
 }, 60 * 60 * 1000).unref();
 
-// Глобальные обработчики — процесс не падает молча с unhandled rejection
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e && e.stack || e));
 process.on('uncaughtException', (e) => console.error('[uncaughtException]', e && e.stack || e));
 
 // ---------- Старт ----------
-// Стратегия для Render: HTTP-порт должен быть занят сразу после запуска,
-// иначе деплой не пройдёт health-check. Поэтому сервер слушает немедленно,
-// а подключение к MongoDB повторяется в фоне (эндпоинты без БД вернут 503).
 const MONGO_RETRY_MS = 20 * 1000;
 
 async function connectMongoWithRetry() {
