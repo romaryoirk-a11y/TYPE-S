@@ -1,28 +1,17 @@
 'use strict';
-self.addEventListener('install', (e) => { self.skipWaiting(); });
-self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
-
-self.addEventListener('push', (event) => {
-  let data = { title: 'Aster', body: 'Новое сообщение' };
-  try { if (event.data) data = Object.assign(data, event.data.json()); } catch (e) {}
-  event.waitUntil(self.registration.showNotification(data.title || 'Aster', {
-    body: data.body || '',
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
-    tag: 'pulse-message',
-    renotify: true,
-    data: { url: '/' }
+self.addEventListener('install', function(e){ self.skipWaiting(); });
+self.addEventListener('activate', function(e){ e.waitUntil(self.clients.claim()); });
+self.addEventListener('push', function(e){
+  var d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Pulse', {
+    body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png'
   }));
 });
-
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-      for (const c of list) {
-        if ('focus' in c) return c.focus();
-      }
-      if (self.clients.openWindow) return self.clients.openWindow('/');
-    })
-  );
+self.addEventListener('notificationclick', function(e){
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({type:'window'}).then(function(cs){
+    if (cs.length) return cs[0].focus();
+    return self.clients.openWindow('/');
+  }));
 });
