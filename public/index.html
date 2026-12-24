@@ -551,9 +551,7 @@ function bindSocket(){
     renderChats(); if(currentRoom===d.userId)updateHeader();
   });
   socket.on('message',function(m){
-    // УДАЛЯЕМ _tmp из DOM и массива ДО добавления серверного сообщения
     if(m.from===me.userId){
-      // Удаляем _tmp из массива
       for(var i=allMsgs.length-1;i>=0;i--){
         var x=allMsgs[i];
         if(x._tmp && x.to===m.to && Math.abs(x.timestamp - m.timestamp) < 10000){
@@ -561,11 +559,9 @@ function bindSocket(){
           break;
         }
       }
-      // Удаляем _tmp из DOM (по data-mid, начинающемуся с 'tmp_')
       var tmpEl=document.querySelector('.msg-wrap[data-mid^="tmp_"]');
       if(tmpEl) tmpEl.remove();
     }
-    // Защита от дубликатов по серверному ID
     var exists = allMsgs.some(function(x){ return x.id === m.id; });
     if(!exists) allMsgs.push(m);
 
@@ -673,4 +669,22 @@ $('storyInput').addEventListener('change',function(){
   var f=this.files&&this.files[0]; this.value='';
   if(!f) return;
   if(f.size>10*1024*1024) return toast('Файл слишком большой');
-  uploadFile(f
+  uploadFile(f).then(function(up){ socket.emit('story-add',{src:up.url,caption:''}); });
+});
+
+function openStory(uid){
+  storyGroups=stories.filter(function(s){ return s.userId===uid; });
+  if(!storyGroups.length) return;
+  svIdx=0; $('storyViewer').classList.add('open');
+  $('svDel').style.display=(uid===me.userId)?'flex':'none';
+  renderStory();
+}
+function renderStory(){
+  var s=storyGroups[svIdx]; if(!s){ closeStory(); return; }
+  socket.emit('story-seen',{storyId:s.id});
+  var u=userById(s.userId)||me;
+  $('svAuthor').textContent=u.name; $('svTime').textContent=fmtTime(s.createdAt);
+  $('svAvatar').innerHTML=avInner(u); $('svAvatar').style.background=userColor(u);
+  var box=$('svMediaBox'); box.innerHTML='';
+  var el;
+  if(s.type==='video'){ el=document.createElement('video'); el.src=safeUrl(s.src)||s.src; el.au
