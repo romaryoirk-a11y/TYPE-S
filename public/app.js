@@ -47,8 +47,24 @@ var ACCENTS=['#3390ec','#8774e1','#f5a623','#4fae4e','#e53935','#00bcd4'];
 var EMOJIS=['😀','😂','😍','🥳','😎','🤔','👍','🙏','🔥','❤️','💯','🎉','😅','😉','🤝','👏','💪','🙌','✨','😢','😡','🤯','😴','🤗'];
 
 function $(id){ return document.getElementById(id); }
-function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function safeUrl(u){ u=String(u||''); return (u.indexOf('/f/')===0||u.indexOf('data:image/')===0||u.indexOf('data:video/')===0||u.indexOf('data:audio/')===0)?u:''; }
+
+// ══════ ЗАЩИТА №10: усиленная санитизация от XSS ══════
+function esc(s){
+  return String(s==null?'':s)
+    .replace(/&/g,'&amp;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;')
+    .replace(/'/g,'&#39;')
+    .replace(/`/g,'&#96;');
+}
+// Запрет javascript: и data:text/html в URL
+function safeUrl(u){
+  u=String(u||'');
+  if(/^javascript:/i.test(u)||/^data:text\/html/i.test(u)) return '';
+  return (u.indexOf('/f/')===0||u.indexOf('data:image/')===0||u.indexOf('data:video/')===0||u.indexOf('data:audio/')===0)?u:'';
+}
+
 function fmtTime(ts){ var d=new Date(ts); return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2); }
 function fmtSz(b){ if(b<1024)return b+' B'; if(b<1048576)return (b/1024).toFixed(1)+' KB'; return (b/1048576).toFixed(1)+' MB'; }
 function userById(id){ for(var i=0;i<users.length;i++) if(users[i].userId===id) return users[i]; return null; }
@@ -192,7 +208,9 @@ function bindSocket(){
   socket.on('story-new',function(s){ stories.push(s); renderStories(); });
   socket.on('story-liked',function(d){ for(var i=0;i<stories.length;i++) if(stories[i].id===d.storyId) stories[i].liked=d.liked; renderStories(); if($('storyViewer').classList.contains('open'))renderStory(); });
   socket.on('story-deleted',function(d){ stories=stories.filter(function(s){return s.id!==d.storyId;}); renderStories(); if($('storyViewer').classList.contains('open')) closeStory(); });
-}function renderAll(){ renderChats(); renderStories(); renderMessages(); updateHeader(); }
+}
+
+function renderAll(){ renderChats(); renderStories(); renderMessages(); updateHeader(); }
 
 function chatMeta(id){
   if(id==='public') return {name:t('public'),icon:ICONS.globe,color:'#3390ec'};
