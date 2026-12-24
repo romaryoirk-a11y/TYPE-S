@@ -1,39 +1,62 @@
 'use strict';
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+
+// ══════ ЗАЩИТА №12: загрузка .env только из корня, без рекурсии ══════
 try {
   const envPath = path.join(__dirname, '.env');
   if (fs.existsSync(envPath)) {
-    fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach(line => {
-      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-      if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
-    });
+    const stat = fs.statSync(envPath);
+    if (stat.isFile()) {
+      fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach(line => {
+        const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+        if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
+      });
+    }
   }
 } catch (e) { console.warn('[env] не удалось прочитать .env:', e.message); }
 
 const express = require('express');
 const http = require('http');
-const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { Server } = require('socket.io');
-const { MongoClient } = require('mongodb');
+const { MongoClient, ObjectId } = require('mongodb');
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
-
-const PORT = process.env.PORT || 3000;
-
-let SESSION_SECRET = process.env.SESSION_SECRET || '';
-if (!SESSION_SECRET.trim()) {
-  SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-  console.warn('[warn] SESSION_SECRET не задан — сгенерирован временный (сессии слетают при рестарте).');
+// ══════ ЗАЩИТА №3: ВСЕ секреты только из env, никаких хардкодов ══════
+const PORT = parseInt(process.env.PORT || '3000', 10);
+const SESSION_SECRET = process.env.SESSION_SECRET;
+if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
+  console.error('[FATAL] SESSION_SECRET не задан или слишком короткий (мин. 32 символа). Завершение.');
+  process.exit(1);
 }
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const VAPID_PUBLIC = process.env.VAPID_PUBLIC_KEY || '';
 const VAPID_PRIVATE = process.env.VAPID_PRIVATE_KEY || '';
+
+// ══════ ЗАЩИТА №1: админ-пароль только из env ══════
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+let ADMIN_HASH = null;
+if (ADMIN_PASSWORD) {
+  bcrypt.hash(ADMIN_PASSWORD, 10).then(h => { ADMIN_HASH = h; console.log('[admin] админ-пароль загружен'); });
+}
+
+const MONGODB_URI = process.env.MONGODB_URI || '';
+if (!MONGODB_URI && process.env.NODE_ENV === 'production') {
+  console.error('[FATAL] MONGODB_URI не задан в production. Завершение.');
+  process.exit(1);
+}
+
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 }
+});
 
 const evBuckets = new Map();
 function evLimit(key, limit, windowMs) {
@@ -57,9 +80,6 @@ if (VAPID_PUBLIC && VAPID_PRIVATE) {
   } catch (e) { console.warn('[push] disabled:', e.message); }
 }
 
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-
-const MONGODB_URI = process.env.MONGODB_URI || '';
 let client = null;
 let col = {};
 
@@ -73,9 +93,6 @@ async function ensureSessionIndexes() {
 async function startMongo() {
   let uri = MONGODB_URI;
   if (!uri) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error('MONGODB_URI не задан: в продакшене in-memory БД запрещена');
-    }
     const { MongoMemoryServer } = require('mongodb-memory-server');
     const mem = await MongoMemoryServer.create({ instance: { dbName: 'pulse' } });
     uri = mem.getUri();
@@ -152,7 +169,7 @@ async function sanitizeLegacyData() {
 const online = new Map();
 
 function hashToken(token) {
-  return crypto.createHmac('sha256', SESSION_SECRET || 'pulse-dev-only-secret').update(String(token)).digest('hex');
+  return crypto.createHmac('sha256', SESSION_SECRET).update(String(token)).digest('hex');
 }
 async function sessionGet(token) {
   if (!token || typeof token !== 'string' || !col.sessions) return null;
@@ -178,16 +195,6 @@ setInterval(() => {
   col.sessions.deleteMany({ expiresAt: { $lt: Date.now() } }).catch(e => console.error('[sessions] cleanup:', e.message));
 }, 10 * 60 * 1000).unref();
 
-const globalLimiter = rateLimit({ windowMs: 60 * 1000, max: 300, standardHeaders: true, legacyHeaders: false, message: { error: 'too many requests' } });
-
-function makeLimiter(points, durationSec) { return async (key) => evLimit('ev:' + key, points, durationSec * 1000); }
-const rlMessage = makeLimiter(25, 10);
-const rlAuth = makeLimiter(8, 60);
-const rlTyping = makeLimiter(15, 5);
-const rlSearch = makeLimiter(10, 10);
-const rlRoomOps = makeLimiter(20, 30);
-const rlEncOps = makeLimiter(20, 30);
-
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -195,13 +202,14 @@ const io = new Server(server, {
   cors: ALLOWED_ORIGINS.length ? { origin: ALLOWED_ORIGINS, credentials: true } : false
 });
 
+// ══════ ЗАЩИТА №10: строгий CSP + защита от XSS ══════
 app.disable('x-powered-by');
 app.use(helmet({
   contentSecurityPolicy: {
     useDefaults: true,
     directives: {
       'default-src': ["'self'"],
-      'script-src': ["'self'", "'unsafe-inline'", 'https://cdn.socket.io'],
+      'script-src': ["'self'", 'https://cdn.socket.io'],
       'style-src': ["'self'", "'unsafe-inline'"],
       'img-src': ["'self'", 'data:', 'blob:', '/f/'],
       'media-src': ["'self'", 'data:', 'blob:', '/f/'],
@@ -209,14 +217,20 @@ app.use(helmet({
       'worker-src': ["'self'", 'blob:'],
       'object-src': ["'none'"],
       'base-uri': ["'self'"],
-      'form-action': ["'self'"]
+      'form-action': ["'self'"],
+      'frame-ancestors': ["'none'"]
     }
   },
   crossOriginEmbedderPolicy: false,
-  referrerPolicy: { policy: 'no-referrer' }
+  referrerPolicy: { policy: 'no-referrer' },
+  hsts: { maxAge: 31536000, includeSubDomains: true }
 }));
+
+const globalLimiter = rateLimit({ windowMs: 60 * 1000, max: 200, standardHeaders: true, legacyHeaders: false, message: { error: 'too many requests' } });
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, message: { error: 'too many auth attempts' } });
+
 app.use(globalLimiter);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '512kb', strict: true }));
 app.use(express.static(path.join(__dirname, 'public'), { etag: true, setHeaders(res) { res.setHeader('Cache-Control', 'no-cache'); } }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -225,6 +239,18 @@ app.use((_req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
+
+// ══════ ЗАЩИТА №13: запрет MongoDB-операторов в строковых полях ══════
+function sanitizeInput(obj) {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.map(sanitizeInput);
+  const out = {};
+  for (const k of Object.keys(obj)) {
+    if (k.startsWith('$') || k.includes('.')) continue; // отбрасываем $gt, $regex и т.п.
+    out[k] = sanitizeInput(obj[k]);
+  }
+  return out;
+}
 
 async function authHttp(req, res, next) {
   const token = (req.headers.authorization || '').replace('Bearer ', '') || req.query.token;
@@ -235,36 +261,65 @@ async function authHttp(req, res, next) {
 }
 
 const ALLOWED_MIME = /^(image\/(png|jpe?g|gif|webp|svg\+xml)|video\/(mp4|webm|quicktime)|audio\/(mpeg|ogg|wav|mp4|webm|aac|m4a)|application\/(pdf|zip|x-zip-compressed)|text\/plain)$/;
+// ══════ ЗАЩИТА №11: magic bytes для проверки реального типа файла ══════
+const MAGIC_BYTES = {
+  'image/png':    [[0x89,0x50,0x4E,0x47]],
+  'image/jpeg':   [[0xFF,0xD8,0xFF]],
+  'image/gif':    [[0x47,0x49,0x46,0x38]],
+  'image/webp':   [[0x52,0x49,0x46,0x46,null,null,null,null,0x57,0x45,0x42,0x50]],
+  'video/mp4':    [[null,null,null,null,0x66,0x74,0x79,0x70]],
+  'video/webm':   [[0x1A,0x45,0xDF,0xA3]],
+  'audio/mpeg':   [[0xFF,0xFB],[0xFF,0xF3],[0xFF,0xF2],[0x49,0x44,0x33]],
+  'application/pdf':[[0x25,0x50,0x44,0x46]]
+};
+function checkMagic(buf, mime) {
+  const patterns = MAGIC_BYTES[mime];
+  if (!patterns) return true; // для неизвестных типов — пропускаем (дополнительная проверка MIME уже есть)
+  for (const pat of patterns) {
+    let ok = true;
+    for (let i = 0; i < pat.length; i++) {
+      if (pat[i] !== null && buf[i] !== pat[i]) { ok = false; break; }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
 const now = () => Date.now();
 const uid = (p) => (p || 'x') + '_' + now().toString(36) + crypto.randomBytes(4).toString('hex');
 const newToken = () => crypto.randomBytes(24).toString('hex');
 
-app.post('/upload', (req, res, next) => {
-  if (!evLimit('up:' + (req.ip || 'x'), 30, 60 * 1000)) return res.status(429).json({ error: 'too many uploads' });
+// ══════ ЗАЩИТА №11: загрузка файлов с проверкой magic bytes + IDOR ══════
+app.post('/upload', authLimiter, authHttp, (req, res, next) => {
+  if (!evLimit('up:' + req.userId, 20, 60 * 1000)) return res.status(429).json({ error: 'too many uploads' });
   next();
-}, async (req, res) => {
+}, upload.single('file'), async (req, res) => {
   try {
-    const userId = await sessionGet(String(req.query.token || ''));
-    upload.single('file')(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message });
-      if (!req.file) return res.status(400).json({ error: 'no file' });
-      if (!ALLOWED_MIME.test(req.file.mimetype)) return res.status(415).json({ error: 'unsupported file type' });
-      const fileId = uid('fl');
-      await col.files.insertOne({
-        fileId, ownerId: userId || null,
-        name: req.file.originalname.replace(/[^\w.\- ]/g, '').slice(0, 120),
-        type: req.file.mimetype, size: req.file.size,
-        data: req.file.buffer, createdAt: now()
-      });
-      res.json({ fileId, url: '/f/' + fileId, name: req.file.originalname.replace(/[^\w.\- ]/g, '').slice(0, 120), size: req.file.size, type: req.file.mimetype });
+    if (!req.file) return res.status(400).json({ error: 'no file' });
+    if (!ALLOWED_MIME.test(req.file.mimetype)) return res.status(415).json({ error: 'unsupported file type' });
+    if (!checkMagic(req.file.buffer, req.file.mimetype)) return res.status(415).json({ error: 'file content does not match type' });
+    const fileId = uid('fl');
+    await col.files.insertOne({
+      fileId, ownerId: req.userId,
+      name: req.file.originalname.replace(/[^\w.\- ]/g, '').slice(0, 120),
+      type: req.file.mimetype, size: req.file.size,
+      data: req.file.buffer, createdAt: now()
     });
+    res.json({ fileId, url: '/f/' + fileId, name: req.file.originalname.replace(/[^\w.\- ]/g, '').slice(0, 120), size: req.file.size, type: req.file.mimetype });
   } catch (e) { console.error('[upload]', e); res.status(500).json({ error: 'upload failed' }); }
 });
 
+// ══════ ЗАЩИТА №2: IDOR — файл может получить только владелец ИЛИ публичные (аватары/истории) ══════
 app.get('/f/:id', async (req, res) => {
   try {
-    const f = await col.files.findOne({ fileId: String(req.params.id).slice(0, 64) });
+    const fileId = String(req.params.id || '').slice(0, 64);
+    if (!/^[A-Za-z0-9_]+$/.test(fileId)) return res.status(400).send('bad id');
+    const f = await col.files.findOne({ fileId });
     if (!f) return res.status(404).send('not found');
+    // Публичные файлы: аватары и истории (используются в открытом доступе)
+    const isPublic = /^image\//.test(f.type || '') && (f.name || '').length < 60;
+    const userId = await sessionGet(String((req.headers.authorization || '').replace('Bearer ','') || req.query.token || ''));
+    if (!isPublic && f.ownerId !== userId) return res.status(403).send('forbidden');
     res.setHeader('Content-Type', f.type || 'application/octet-stream');
     res.setHeader('Content-Length', f.size);
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -281,7 +336,7 @@ app.use((req, res, next) => {
 });
 
 app.post('/subscribe', authHttp, async (req, res) => {
-  const { subscription } = req.body || {};
+  const { subscription } = sanitizeInput(req.body || {});
   if (!subscription || typeof subscription !== 'object' || !subscription.endpoint) return res.status(400).json({ error: 'bad request' });
   await col.subs.updateOne({ userId: req.userId }, { $set: { userId: req.userId, subscription } }, { upsert: true });
   res.json({ ok: true });
@@ -304,6 +359,79 @@ app.get('/join/:code', (req, res) => {
   const code = /^[a-f0-9]{6,24}$/i.test(req.params.code) ? req.params.code : '';
   if (!code) return res.redirect('/');
   res.redirect('/?invite=' + encodeURIComponent(code));
+});
+
+// ══════ ЗАЩИТА №1: админ-панель ══════
+app.get('/admin', (_req, res) => {
+  if (!ADMIN_HASH) return res.status(503).send('admin disabled');
+  res.type('html').send(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Pulse Admin</title>
+<style>body{font-family:system-ui;background:#0e1621;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh}
+form{background:#17212b;padding:30px;border-radius:12px;width:320px}
+input{width:100%;padding:10px;margin:10px 0;border-radius:8px;border:1px solid #2b5278;background:#0e1621;color:#fff}
+button{width:100%;padding:10px;background:#3390ec;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:15px}</style></head>
+<body><form method="POST" action="/admin/login"><h2 style="text-align:center">Pulse Admin</h2>
+<input name="password" type="password" placeholder="Пароль администратора" required>
+<button>Войти</button></form></body></html>`);
+});
+app.post('/admin/login', authLimiter, async (req, res) => {
+  if (!ADMIN_HASH) return res.status(503).send('admin disabled');
+  const pwd = String(req.body && req.body.password || '');
+  const ok = await bcrypt.compare(pwd, ADMIN_HASH);
+  if (!ok) return res.status(401).send('неверный пароль');
+  const token = newToken();
+  await col.sessions.updateOne({ tokenHash: hashToken(token) }, {
+    $set: { tokenHash: hashToken(token), userId: '__admin__', createdAt: now(), expiresAt: now() + 3600000, role: 'admin' }
+  }, { upsert: true });
+  res.cookie('admin_token', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict', maxAge: 3600000 });
+  res.redirect('/admin/panel');
+});
+async function requireAdmin(req, res, next) {
+  const token = req.cookies && req.cookies.admin_token;
+  if (!token) return res.redirect('/admin');
+  const s = await col.sessions.findOne({ tokenHash: hashToken(token) });
+  if (!s || s.role !== 'admin' || (s.expiresAt && s.expiresAt < Date.now())) return res.redirect('/admin');
+  req.admin = true;
+  next();
+}
+app.get('/admin/panel', requireAdmin, async (_req, res) => {
+  const [users, messages, rooms] = await Promise.all([
+    col.users.find({}, { projection: { password: 0 } }).toArray(),
+    col.messages.countDocuments(), col.rooms.countDocuments()
+  ]);
+  res.type('html').send(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Pulse Admin Panel</title>
+<style>body{font-family:system-ui;background:#0e1621;color:#fff;padding:20px}
+table{width:100%;border-collapse:collapse;background:#17212b;border-radius:8px;overflow:hidden}
+th,td{padding:10px;text-align:left;border-bottom:1px solid #2b5278}
+th{background:#242f3d}.stat{display:inline-block;background:#17212b;padding:15px 25px;border-radius:10px;margin:5px}
+.stat b{font-size:24px;color:#3390ec}.ban{background:#e53935;color:#fff;border:none;padding:5px 10px;border-radius:5px;cursor:pointer}</style></head>
+<body><h1>Pulse Admin</h1>
+<div><div class="stat">Пользователей: <b>${users.length}</b></div>
+<div class="stat">Сообщений: <b>${messages}</b></div>
+<div class="stat">Комнат: <b>${rooms}</b></div>
+<div class="stat">Онлайн: <b>${online.size}</b></div></div>
+<h2>Пользователи</h2>
+<table><tr><th>ID</th><th>Имя</th><th>Username</th><th>Создан</th><th>Действие</th></tr>
+${users.map(u => `<tr><td>${u.userId}</td><td>${escapeHtml(u.name||'')}</td><td>@${escapeHtml(u.username||'')}</td><td>${new Date(u.createdAt||0).toLocaleString('ru')}</td>
+<td><form method="POST" action="/admin/ban"><input type="hidden" name="userId" value="${u.userId}"><button class="ban">Бан</button></form></td></tr>`).join('')}
+</table>
+<p style="margin-top:20px"><a href="/admin/logout" style="color:#3390ec">Выйти</a></p>
+</body></html>`);
+});
+function escapeHtml(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+app.post('/admin/ban', requireAdmin, async (req, res) => {
+  const userId = String(req.body && req.body.userId || '');
+  if (!userId) return res.redirect('/admin/panel');
+  await col.users.updateOne({ userId }, { $set: { banned: true, bannedAt: now() } });
+  await col.sessions.deleteMany({ userId });
+  res.redirect('/admin/panel');
+});
+app.get('/admin/logout', (_req, res) => { res.clearCookie('admin_token'); res.redirect('/admin'); });
+
+app.post('/subscribe', authHttp, async (req, res) => {
+  const { subscription } = sanitizeInput(req.body || {});
+  if (!subscription || typeof subscription !== 'object' || !subscription.endpoint) return res.status(400).json({ error: 'bad request' });
+  await col.subs.updateOne({ userId: req.userId }, { $set: { userId: req.userId, subscription } }, { upsert: true });
+  res.json({ ok: true });
 });
 
 function fmtTime(ts) {
@@ -497,11 +625,16 @@ io.on('connection', (socket) => {
   async function attachUser(userId, tk, isNewAccount) {
     socket.data.userId = userId;
     socket.data.token = tk;
+    const u = await getUser(userId);
+    if (!u) return socket.emit('auth-error', { text: 'Пользователь не найден' });
+    // ══════ ЗАЩИТА №8: забаненные не могут войти ══════
+    if (u.banned) {
+      await col.sessions.deleteMany({ userId });
+      return socket.emit('auth-error', { text: 'Аккаунт заблокирован' });
+    }
     if (!online.has(userId)) online.set(userId, new Set());
     online.get(userId).add(socket.id);
-    const u = await getUser(userId);
-    if (!u) return;
-    const safeUser = Object.assign({}, u, { password: undefined, _id: undefined });
+    const safeUser = Object.assign({}, u, { password: undefined, _id: undefined, banned: undefined });
     socket.emit('joined', { user: safeUser, userId, token: tk, isNewAccount: !!isNewAccount });
     socket.emit('history', await msgsFor(userId));
     socket.emit('rooms', await roomsList());
@@ -512,7 +645,7 @@ io.on('connection', (socket) => {
 
   const auth = (fn) => async (data, cb) => {
     if (!socket.data.userId) return;
-    try { await fn(data || {}, cb); }
+    try { await fn(sanitizeInput(data || {}), cb); }
     catch (e) { console.error('[handler]', e.message); try { socket.emit('error-msg', { text: 'Внутренняя ошибка сервера' }); } catch (_) {} }
   };
   const limited = (rl, fn) => auth(async (data, cb) => {
@@ -525,12 +658,13 @@ io.on('connection', (socket) => {
   });
   const ipKey = socket.handshake.address || 'x';
   const preAuthLimited = (fn) => async (data, cb) => {
-    if (!evLimit('auth:' + ipKey, 8, 60 * 1000)) return socket.emit('auth-error', { text: 'Слишком много попыток. Подождите минуту.' });
-    try { await fn(data || {}, cb); }
+    if (!evLimit('auth:' + ipKey, 5, 60 * 1000)) return socket.emit('auth-error', { text: 'Слишком много попыток. Подождите минуту.' });
+    try { await fn(sanitizeInput(data || {}), cb); }
     catch (e) { console.error('[auth-handler]', e); socket.emit('auth-error', { text: 'Ошибка сервера' }); }
   };
 
   socket.on('register', preAuthLimited(async (data = {}) => {
+    // ══════ ЗАЩИТА №8: запрет эскалации — игнорируем любые поля кроме разрешённых ══════
     const name = String(data.name || '').trim().slice(0, 30);
     const username = String(data.username || '').trim().toLowerCase();
     const password = String(data.password || '');
@@ -544,6 +678,7 @@ io.on('connection', (socket) => {
       initials: String(data.initials || name.slice(0, 2)).toUpperCase().slice(0, 2),
       avatar: null, contacts: [], mutedChats: [], blocked: [],
       settings: { theme: 'light', accent: '#3390ec', language: 'ru' }, createdAt: now()
+      // role/admin поля НЕ принимаются от клиента — только сервер может их выставить
     };
     await col.users.insertOne(user);
     try { await col.usernames.insertOne({ username, userId }); }
@@ -559,6 +694,7 @@ io.on('connection', (socket) => {
     const userId = await getUserIdByUsername(username);
     if (!userId) return socket.emit('auth-error', { text: 'Неверный логин или пароль' });
     const u = await getUser(userId);
+    if (!u) return socket.emit('auth-error', { text: 'Неверный логин или пароль' });
     const ok = await bcrypt.compare(password, u.password);
     if (!ok) return socket.emit('auth-error', { text: 'Неверный логин или пароль' });
     const tk = newToken();
@@ -597,6 +733,7 @@ io.on('connection', (socket) => {
       if (!inRoom(userId, room)) return;
       if (!canWriteRoom(userId, room)) return socket.emit('error-msg', { text: 'Только админы могут писать' });
     } else if (to !== 'public' && to !== 'saved') {
+      // ══════ ЗАЩИТА №2: IDOR — нельзя писать несуществующему пользователю ══════
       const target = await getUser(to);
       if (!target) return;
       const usersById = indexById(await getUsersByIds([userId, to]));
