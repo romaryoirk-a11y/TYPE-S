@@ -30,10 +30,7 @@
   .mono{font-family:"Geist Mono",ui-monospace,monospace}
   .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
   :focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:8px}
-
   .app{display:flex;height:100vh;height:100dvh}
-
-  /* Rail */
   .rail{width:76px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:14px 0;background:var(--surface);border-right:1px solid var(--line)}
   .logo{width:44px;height:44px;border-radius:14px;background:var(--primary);color:var(--on-primary);display:flex;align-items:center;justify-content:center;margin-bottom:12px}
   .logo svg{width:28px;height:28px}
@@ -45,8 +42,6 @@
   .rail-btn.active::before{content:"";position:absolute;left:-6px;top:12px;bottom:12px;width:3px;border-radius:3px;background:var(--primary)}
   .rail-btn .count{position:absolute;top:4px;right:12px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--accent);color:var(--on-primary);font-size:10px;display:flex;align-items:center;justify-content:center}
   .rail-spacer{flex:1}
-
-  /* List */
   .list{width:360px;display:flex;flex-direction:column;background:var(--surface);border-right:1px solid var(--line);min-width:0}
   .list-head{display:flex;align-items:center;gap:8px;padding:12px 12px 8px}
   .icon-btn{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--muted);flex-shrink:0}
@@ -86,8 +81,6 @@
   .fab{position:absolute;right:20px;bottom:20px;width:52px;height:52px;border-radius:18px;background:var(--primary);color:var(--on-primary);display:flex;align-items:center;justify-content:center;box-shadow:var(--shadow);transition:transform .15s}
   .fab:hover{transform:translateY(-2px)}
   .list-wrap{position:relative;flex:1;display:flex;flex-direction:column;min-height:0}
-
-  /* Avatar */
   .avatar{position:relative;width:48px;height:48px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:16px;flex-shrink:0;color:var(--on-primary)}
   .avatar.sm{width:34px;height:34px;border-radius:11px;font-size:12px}
   .avatar.lg{width:96px;height:96px;border-radius:30px;font-size:34px}
@@ -99,12 +92,7 @@
   .chat-item.active .online-dot{background:var(--on-primary);border-color:var(--primary)}
   .chat-item.active .online-dot::after{border-color:var(--on-primary)}
   @keyframes ring{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.8);opacity:0}}
-
-  /* Chat */
-  .chat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;
-    background-color:var(--bg);
-    background-image:radial-gradient(color-mix(in srgb,var(--ink) 9%,transparent) 1px,transparent 1px);
-    background-size:22px 22px}
+  .chat{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;background-color:var(--bg);background-image:radial-gradient(color-mix(in srgb,var(--ink) 9%,transparent) 1px,transparent 1px);background-size:22px 22px}
   .chat-head{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--line);min-height:64px}
   .back{display:none}
   .head-info{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left;border-radius:12px;padding:2px}
@@ -115,11 +103,9 @@
   .pinned-bar .pt{font-size:12px;color:var(--primary);font-weight:600}
   .pinned-bar .pv{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
   .pinned-bar > div{flex:1;min-width:0}
-
   .messages{flex:1;overflow-y:auto;padding:16px 0 8px;display:flex;flex-direction:column}
   .msgs-inner{width:100%;max-width:760px;margin:0 auto;padding:0 16px;display:flex;flex-direction:column;gap:2px}
   .day{align-self:center;margin:12px 0;padding:4px 12px;border-radius:999px;background:color-mix(in srgb,var(--surface) 85%,transparent);backdrop-filter:blur(8px);font-size:12px;color:var(--muted);position:sticky;top:0;z-index:2}
-  .unread-div{align-self:stretch;text-align:center;margin:10px 0;padding:4px;font-size:12px;color:var(--primary);background:var(--primary-soft);border-radius:8px}
   .system{align-self:center;margin:6px 0;padding:4px 12px;border-radius:999px;background:color-mix(in srgb,var(--surface) 85%,transparent);font-size:12px;color:var(--muted)}
   .mrow{display:flex;align-items:flex-end;gap:8px;max-width:100%}
   .mrow.me{justify-content:flex-end}
@@ -159,15 +145,11 @@
   .wave i.on{background:var(--primary)}
   .mrow.me .wave i.on{background:var(--on-primary)}
   .vdur{font-size:12px;opacity:.75}
-
   .typing-row{display:flex;align-items:center;gap:8px;padding:6px 16px 0;max-width:760px;margin:0 auto;width:100%;color:var(--muted);font-size:13px}
   .ecg{width:42px;height:18px;color:var(--primary)}
   .ecg polyline{stroke-dasharray:70;animation:beat 1.4s linear infinite}
-
   .to-bottom{position:absolute;right:20px;bottom:88px;width:46px;height:46px;border-radius:50%;background:var(--surface);box-shadow:var(--shadow);display:flex;align-items:center;justify-content:center;color:var(--muted);opacity:0;pointer-events:none;transition:.2s;transform:translateY(10px)}
   .to-bottom.show{opacity:1;pointer-events:auto;transform:none}
-  .to-bottom .badge{position:absolute;top:-6px;right:-2px}
-
   .composer-wrap{padding:8px 16px 16px}
   .composer-box{max-width:760px;margin:0 auto;display:flex;flex-direction:column}
   .ctx-bar{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;background:var(--surface);border-radius:18px 18px 0 0;border-bottom:1px solid var(--line)}
@@ -182,17 +164,10 @@
   .field textarea::placeholder{color:var(--muted)}
   .send{width:48px;height:48px;border-radius:50%;background:var(--primary);color:var(--on-primary);display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:transform .15s}
   .send:active{transform:scale(.92)}
-  .send.rec{background:var(--accent);animation:recp 1.2s infinite}
-  @keyframes recp{50%{box-shadow:0 0 0 8px color-mix(in srgb,var(--accent) 25%,transparent)}}
-  .rec-info{flex:1;display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--accent)}
-  .rec-dot{width:10px;height:10px;border-radius:50%;background:var(--accent);animation:blink 1s infinite}
-  @keyframes blink{50%{opacity:.2}}
-
   .placeholder{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--muted);text-align:center;padding:24px}
   .placeholder .mark{width:84px;height:84px;border-radius:28px;background:var(--surface);display:flex;align-items:center;justify-content:center;color:var(--primary)}
   .placeholder .mark svg{width:48px;height:48px}
   .placeholder h2{color:var(--ink);font-size:22px;letter-spacing:-.02em;text-wrap:balance}
-
   .info{width:0;overflow:hidden;background:var(--surface);border-left:1px solid var(--line);transition:width .25s ease;flex-shrink:0}
   .info.open{width:340px}
   .info-inner{width:340px;height:100%;overflow-y:auto;display:flex;flex-direction:column}
@@ -206,16 +181,6 @@
   .info-row{display:flex;align-items:center;gap:14px;padding:8px 4px;border-radius:10px;text-align:left;width:100%}
   .info-row svg{color:var(--muted)}
   .info-row small{display:block;color:var(--muted);font-size:12px}
-  .switch{margin-left:auto;width:38px;height:22px;border-radius:11px;background:color-mix(in srgb,var(--ink) 20%,transparent);position:relative;transition:.2s;flex-shrink:0}
-  .switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--surface);transition:.2s}
-  .switch.on{background:var(--primary)} .switch.on::after{left:19px}
-  .media-tabs{display:flex;gap:4px;margin-bottom:8px}
-  .media-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}
-  .media-grid img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;cursor:zoom-in}
-  .member{display:flex;align-items:center;gap:10px;padding:6px 4px}
-  .member small{display:block;color:var(--muted);font-size:12px}
-  .member .role{margin-left:auto;font-size:12px;color:var(--primary)}
-
   .menu{position:fixed;z-index:50;min-width:210px;padding:6px;border-radius:16px;background:color-mix(in srgb,var(--surface) 92%,transparent);backdrop-filter:blur(16px);box-shadow:var(--shadow);border:1px solid var(--line);animation:menu .14s ease-out;transform-origin:top left}
   @keyframes menu{from{opacity:0;transform:scale(.94)}}
   .menu-item{width:100%;display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;text-align:left}
@@ -223,9 +188,6 @@
   .menu-item.danger{color:var(--accent)}
   .menu-item svg{width:18px;height:18px;color:var(--muted)}
   .menu-item.danger svg{color:var(--accent)}
-  .quick{display:flex;gap:2px;padding:2px 2px 6px;border-bottom:1px solid var(--line);margin-bottom:4px}
-  .quick button{width:34px;height:34px;border-radius:10px;font-size:20px;transition:transform .12s}
-  .quick button:hover{background:var(--faint);transform:scale(1.18)}
   .emoji-panel{width:320px}
   .emoji-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:2px;max-height:220px;overflow-y:auto}
   .emoji-grid button{height:36px;border-radius:8px;font-size:22px}
@@ -233,10 +195,27 @@
   .emoji-title{font-size:12px;color:var(--muted);padding:4px 6px}
   .lightbox{position:fixed;inset:0;z-index:60;background:color-mix(in srgb,#000 82%,transparent);display:flex;align-items:center;justify-content:center;padding:24px;animation:menu .15s}
   .lightbox img{max-width:100%;max-height:100%;border-radius:12px}
-  .lightbox .icon-btn{position:absolute;top:16px;right:16px;color:#fff}
   .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:70;padding:10px 16px;border-radius:12px;background:var(--ink);color:var(--bg);font-size:13px;box-shadow:var(--shadow);animation:menu .15s}
-
-  /* Auth */
+  .overlay-modal{position:fixed;inset:0;z-index:80;background:color-mix(in srgb,#000 60%,transparent);display:none;align-items:center;justify-content:center;padding:16px;animation:menu .15s}
+  .overlay-modal.show{display:flex}
+  .modal{background:var(--surface);border-radius:20px;padding:28px;width:100%;max-width:420px;max-height:90vh;overflow-y:auto;box-shadow:var(--shadow);border:1px solid var(--line)}
+  .modal h2{font-size:22px;font-weight:600;margin-bottom:20px;text-align:center}
+  .modal label{display:block;font-size:13px;color:var(--muted);margin:12px 0 6px}
+  .modal input,.modal textarea{width:100%;padding:12px 14px;border-radius:12px;font-size:15px;background:var(--faint);color:var(--ink);border:1px solid var(--line);transition:border .15s}
+  .modal input:focus,.modal textarea:focus{border-color:var(--primary)}
+  .modal textarea{min-height:70px;resize:vertical}
+  .modal-btn{width:100%;margin-top:18px;padding:12px;border-radius:12px;background:var(--primary);color:var(--on-primary);font-size:15px;font-weight:500;transition:opacity .15s}
+  .modal-btn:hover{opacity:.9}
+  .modal-cancel{width:100%;margin-top:8px;padding:12px;background:transparent;color:var(--primary);font-size:15px;font-weight:500;border-radius:12px;transition:background .15s}
+  .modal-cancel:hover{background:var(--faint)}
+  .modal-danger{color:var(--accent)}
+  .seg{display:flex;background:var(--faint);border-radius:12px;padding:4px;gap:4px;margin-top:8px}
+  .seg button{flex:1;padding:10px;border-radius:10px;color:var(--muted);font-size:14px;transition:all .15s}
+  .seg button.on{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 15%,transparent)}
+  .swatches{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px}
+  .swatch{width:38px;height:38px;border-radius:50%;cursor:pointer;border:3px solid transparent;transition:transform .15s}
+  .swatch:hover{transform:scale(1.1)}
+  .swatch.on{border-color:var(--ink)}
   #bootScreen,#authScreen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:100}
   .auth-card{width:100%;max-width:380px;padding:32px 28px;text-align:center;background:var(--surface);border-radius:20px;box-shadow:var(--shadow)}
   .auth-card .logo{margin:0 auto 20px}
@@ -251,7 +230,6 @@
   .auth-err{color:var(--accent);font-size:13px;min-height:18px;margin:6px 0}
   .auth-btn{width:100%;padding:12px;border-radius:12px;background:var(--primary);color:var(--on-primary);font-size:15px;font-weight:500;transition:opacity .15s}
   .auth-btn:hover{opacity:.9}
-
   @media (max-width:1100px){ .info.open{position:absolute;right:0;top:0;bottom:0;z-index:20;box-shadow:var(--shadow)} }
   @media (max-width:860px){
     .rail{display:none}
@@ -269,7 +247,6 @@
 </head>
 <body>
 
-<!-- BOOT -->
 <div id="bootScreen">
   <div class="auth-card">
     <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 7 12 9.5 6 13 18 15.5 12 22 12"/></svg></div>
@@ -278,7 +255,6 @@
   </div>
 </div>
 
-<!-- AUTH -->
 <div id="authScreen" style="display:none">
   <div class="auth-card">
     <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 7 12 9.5 6 13 18 15.5 12 22 12"/></svg></div>
@@ -296,15 +272,12 @@
   </div>
 </div>
 
-<!-- APP -->
 <div class="app" id="app" style="display:none">
   <nav class="rail" aria-label="Папки">
-    <div class="logo" title="Pulse" aria-label="Pulse">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 7 12 9.5 6 13 18 15.5 12 22 12"/></svg>
-    </div>
+    <div class="logo" title="Pulse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2 12 7 12 9.5 6 13 18 15.5 12 22 12"/></svg></div>
     <div id="railFolders" style="display:flex;flex-direction:column;gap:4px"></div>
     <div class="rail-spacer"></div>
-    <button class="rail-btn" id="themeBtn" aria-label="Сменить тему"><i data-lucide="moon"></i><span>Тема</span></button>
+    <button class="rail-btn" id="themeBtn"><i data-lucide="moon"></i><span>Тема</span></button>
     <button class="rail-btn" id="settingsRailBtn"><i data-lucide="settings"></i><span>Настройки</span></button>
   </nav>
 
@@ -329,9 +302,57 @@
   <aside class="info" id="info" aria-label="Информация о чате"></aside>
 </div>
 
+<!-- МОДАЛКИ -->
+<div class="overlay-modal" id="settingsModal">
+  <div class="modal">
+    <h2>Настройки</h2>
+    <label>Тема оформления</label>
+    <div class="seg"><button id="setLight">☀️ Светлая</button><button id="setDark" class="on">🌙 Тёмная</button></div>
+    <label>Цвет акцента</label>
+    <div class="swatches" id="accentPicker"></div>
+    <label>Язык</label>
+    <div class="seg"><button id="setRu" class="on">Русский</button><button id="setEn">English</button></div>
+    <button class="modal-btn" id="pwdBtn">Сменить пароль</button>
+    <button class="modal-btn" id="pushBtn">Push-уведомления</button>
+    <button class="modal-btn" id="statsBtn">Статистика</button>
+    <button class="modal-cancel modal-danger" id="logoutBtn">Выйти из аккаунта</button>
+    <button class="modal-cancel" data-close>Закрыть</button>
+  </div>
+</div>
+
+<div class="overlay-modal" id="createModal">
+  <div class="modal">
+    <h2>Новая группа / канал</h2>
+    <label>Название</label><input id="crName" maxlength="60">
+    <label>Описание</label><textarea id="crDesc" maxlength="200"></textarea>
+    <label>Тип</label>
+    <div class="seg"><button id="crGroup" class="on">Группа</button><button id="crChannel">Канал</button></div>
+    <label>Пригласить (@username через запятую)</label><input id="crInvite">
+    <button class="modal-btn" id="crCreate">Создать</button>
+    <button class="modal-cancel" data-close>Отмена</button>
+  </div>
+</div>
+
+<div class="overlay-modal" id="pwdModal">
+  <div class="modal">
+    <h2>Смена пароля</h2>
+    <label>Старый пароль</label><input id="pwdOld" type="password">
+    <label>Новый пароль (мин. 4 символа)</label><input id="pwdNew" type="password">
+    <button class="modal-btn" id="pwdGo">Сохранить</button>
+    <button class="modal-cancel" data-close>Отмена</button>
+  </div>
+</div>
+
+<div class="overlay-modal" id="statsModal">
+  <div class="modal">
+    <h2>Статистика</h2>
+    <div id="statsBody" style="font-size:15px;line-height:2;text-align:center"></div>
+    <button class="modal-cancel" data-close>Закрыть</button>
+  </div>
+</div>
+
 <div id="overlay"></div>
 <input type="file" id="fileInput" style="display:none">
-<input type="file" id="storyInput" accept="image/*,video/*" style="display:none">
 
 <script>
 window.addEventListener('error',function(e){
