@@ -310,22 +310,33 @@ app.post('/upload', authLimiter, authHttp, (req, res, next) => {
 });
 
 // ══════ ЗАЩИТА №2: IDOR — файл может получить только владелец ИЛИ публичные (аватары/истории) ══════
-app.get('/f/:id', async (req, res) => {
+app.get('/f/:id', authHttp, async (req, res) => {
   try {
     const fileId = String(req.params.id || '').slice(0, 64);
     if (!/^[A-Za-z0-9_]+$/.test(fileId)) return res.status(400).send('bad id');
     const f = await col.files.findOne({ fileId });
     if (!f) return res.status(404).send('not found');
-    // Публичные файлы: аватары и истории (используются в открытом доступе)
-    const isPublic = /^image\//.test(f.type || '') && (f.name || '').length < 60;
-    const userId = await sessionGet(String((req.headers.authorization || '').replace('Bearer ','') || req.query.token || ''));
-    if (!isPublic && f.ownerId !== userId) return res.status(403).send('forbidden');
-    res.setHeader('Content-Type', f.type || 'application/octet-stream');
-    res.setHeader('Content-Length', f.size);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.send(Buffer.from(f.data.buffer ? f.data.buffer : f.data));
+    const userId = req.userId; // уже проверен authHttp
+    // Публичные изображения (аватары/истории) доступны всем — их вставляют в <img> без токена
+    if (/^image\//.test(f.type || '') && f.public === true) return sendFile(res, f);
+    // Владелец всегда может скачать свой файл
+    if (f.ownerId === userId) return sendFile(res, f);
+    // ══════ ЗАЩИТА №2: доступ по ссылке — только если файл отправлен в общий чат с получателем ══════
+    const urlRef = '/f/' + f.fileId;
+    const linked = await col.messages.findOne({
+      deleted: { $ne: true }, file: { $exists: true, $ne: null, 'url': urlRef },
+      $or: [{ from: userId }, { to: userId }]
+    });
+    if (!linked) return res.status(403).send('forbidden');
+    sendFile(res, f);
   } catch (e) { res.status(500).send('error'); }
 });
+function sendFile(res, f) {
+  res.setHeader('Content-Type', f.type || 'application/octet-stream');
+  res.setHeader('Content-Length', f.size);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.send(Buffer.from(f.data.buffer ? f.data.buffer : f.data));
+}
 
 app.get('/health', (_req, res) => res.json({ ok: true, time: Date.now(), db: 'mongodb' }));
 app.get('/vapid-public-key', (_req, res) => res.json({ key: VAPID_PUBLIC || '' }));
@@ -648,6 +659,14 @@ io.on('connection', (socket) => {
     try { await fn(sanitizeInput(data || {}), cb); }
     catch (e) { console.error('[handler]', e.message); try { socket.emit('error-msg', { text: 'Внутренняя ошибка сервера' }); } catch (_) {} }
   };
+  // Фабрика per-user rate limiter на основе скользящего окна (evLimit-совместимая сигнатура)
+  const makeLimiter = (limit, windowMs, prefix) => async (userId) => evLimit(prefix + ':' + userId, limit, windowMs);
+  const rlMessage = makeLimiter(30, 10 * 1000, 'rl:msg');   // сообщения/действия с ними
+  const rlRoomOps = makeLimiter(20, 10 * 1000, 'rl:room');  // операции с чатами/группами/каналами
+  const rlTyping = makeLimiter(40, 10 * 1000, 'rl:typing'); // индикаторы набора текста
+  const rlSearch = makeLimiter(20, 10 * 1000, 'rl:search'); // поиск
+  const rlEncOps = makeLimiter(20, 10 * 1000, 'rl:enc');    // E2E-ключи
+  const rlAuth = makeLimiter(5, 60 * 1000, 'rl:auth');      // смена пароля и т.п.
   const limited = (rl, fn) => auth(async (data, cb) => {
     const ok = await rl(socket.data.userId);
     if (!ok) {
@@ -744,7 +763,18 @@ io.on('connection', (socket) => {
     }
     const ts = now();
     let file = null;
-    if (data.file && typeof data.file === 'object' && typeof data.file.url === 'string') {
+    // ══════ ЗАЩИТА №2 (файлы): принимаем только fileId владельца; url генерируем на сервере ══════
+    if (data.file && typeof data.file === 'object' && typeof data.file.fileId === 'string') {
+      const f = await col.files.findOne({ fileId: String(data.file.fileId).slice(0, 64), ownerId: userId });
+      if (f) {
+        file = {
+          url: '/f/' + f.fileId,
+          name: String(data.file.name || f.name || 'file').slice(0, 120),
+          size: Number(f.size) || 0,
+          type: f.type
+        };
+      }
+    } else if (data.file && typeof data.file === 'object' && typeof data.file.url === 'string') {
       file = {
         url: String(data.file.url).slice(0, 200),
         name: String(data.file.name || 'file').slice(0, 120),
@@ -1159,7 +1189,10 @@ io.on('connection', (socket) => {
     if (data.avatar === null) set.avatar = null;
     else if (typeof data.avatar === 'string' && /^fl_/.test(data.avatar)) {
       const f = await col.files.findOne({ fileId: data.avatar.slice(0, 64) });
-      if (f && f.ownerId === userId && /^image\//.test(f.type)) set.avatar = '/f/' + f.fileId;
+      if (f && f.ownerId === userId && /^image\//.test(f.type)) {
+        set.avatar = '/f/' + f.fileId;
+        await col.files.updateOne({ fileId: f.fileId }, { $set: { public: true } }); // аватар виден всем в <img>
+      }
     }
     if (data.bio !== undefined) set.bio = String(data.bio || '').trim().slice(0, 140);
     if (typeof data.username === 'string' && data.username.trim()) {
@@ -1209,6 +1242,7 @@ io.on('connection', (socket) => {
     const f = await col.files.findOne({ fileId: src.slice(3) });
     if (!f || f.ownerId !== userId) return socket.emit('error-msg', { text: 'Файл не найден' });
     const isImg = /^image\//.test(f.type), isVid = /^video\//.test(f.type);
+    await col.files.updateOne({ fileId: f.fileId }, { $set: { public: true } }); // история видна всем в <img>/<video>
     if (!isImg && !isVid) return socket.emit('error-msg', { text: 'История — это фото или видео' });
     const active = await col.stories.countDocuments({ userId });
     if (active >= 10) return socket.emit('error-msg', { text: 'Слишком много активных историй (макс. 10)' });
