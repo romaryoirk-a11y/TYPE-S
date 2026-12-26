@@ -17,7 +17,7 @@ function once(s, ev) { return new Promise(res => s.once(ev, res)); }
   const ja = once(a, 'joined'); a.emit('register', { name: 'Ann', username: ua, password: 'test1234' });
   const joinedA = await ja;
   ok(joinedA && joinedA.user && joinedA.user.password === undefined, 'joined не содержит пароль');
-  ok(!('contactsAgg' in JSON.stringify(joinedA)), 'joined ok');
+  ok(JSON.stringify(joinedA).indexOf('contactsAgg') === -1, 'joined не содержит contactsAgg');
   const tokenA = joinedA.token;
 
   const jb = once(b, 'joined'); b.emit('register', { name: 'Bob', username: ub, password: 'test1234' });
